@@ -1,0 +1,116 @@
+// VENDORED from geist-protocol/proto/motor.proto (single source of truth).
+// Keep in sync with that file — the yaw messages are wire-shared with the
+// carrier (harness/device). This is a copy, not a symlink, so the firmware
+// repo builds standalone (contractor isolation) without a geist checkout.
+// Last synced: 2026-07-13 (geist v0.1.46, #267 "harden yaw FOC link contract").
+// The BREAKING-CHANGE note below is now satisfied on this side: this copy
+// carries the NEW YawMode numbering and the G431 must be reflashed from it.
+
+syntax = "proto3";
+package motor;
+
+message MotorCommand {
+    uint32 motor_id = 1;
+    float velocity = 2;
+    float torque = 3;
+    float position = 4;
+}
+
+message MotorState {
+    uint32 motor_id = 1;
+    float position = 2;
+    float velocity = 3;
+    float current = 4;
+    float temperature = 5;
+    uint64 timestamp = 6;
+}
+
+message MotorConfig {
+    uint32 motor_id = 1;
+    float max_velocity = 2;
+    float max_torque = 3;
+    float gear_ratio = 4;
+    uint32 encoder_ticks_per_rev = 5;
+}
+
+// --- Yaw FOC controller link (carrier RV1126B <-> STM32G431) ---
+// Contract for the single-axis motorized-yaw controller. See
+// harness/specs/foc_firmware.md §5. The geist COBS/CRC framing routes each
+// message by its registered topic byte.
+//
+// BREAKING CHANGE (yaw serial protocol): this revision renumbered YawMode
+// (PASSIVE 0->1, LOCKED 1->2, COOPERATIVE 2->3) to reserve 0 for
+// YAW_MODE_UNSPECIFIED. The proto vendored in the firmware repo
+// (firmware/foc-app/proto/motor.proto) still carries the OLD numbering and
+// MUST be regenerated from this file — and the G431 reflashed — before any
+// carrier speaking this protocol talks to a G431. Old and new numbering must
+// NEVER be mixed on a live link: the same wire value decodes as a different
+// mode on each side (e.g. new PASSIVE=1 reads as old LOCKED), and the serial
+// link has NO on-wire version negotiation to catch the mismatch. A future
+// handshake should use SerialSchema.wire_protocol_version
+// (geist-core/src/transport/serial) as its mechanism.
+//
+// Firmware validation contract (reject, never clamp):
+// - angle_rad that is NaN, infinite, or outside +/-2.356 rad (135 deg from
+//   calibrated home) must be REJECTED and YAW_FAULT_LIMIT raised. Clamping a
+//   garbage setpoint would silently drive the mechanism to a limit.
+// - mode == YAW_MODE_UNSPECIFIED must be rejected (see YawMode).
+// - Stale setpoints: if no valid YawSetpoint arrives within the staleness
+//   timeout, firmware enters its safe state. seq/timestamp_us exist so a
+//   queued setpoint draining after a serial stall is detectable and
+//   discardable within an epoch (seq not newer than the last accepted one
+//   under RFC 1982 comparison, or timestamp_us older than the staleness
+//   window). See YawSetpoint.seq for the epoch rule that makes a carrier
+//   reboot self-healing.
+
+enum YawMode {
+    // proto3 default for an unset field. Invalid as a command: firmware must
+    // reject any setpoint carrying it. Proto default = UNSPECIFIED = invalid;
+    // firmware boots in LOCKED and stays there until a valid mode arrives.
+    YAW_MODE_UNSPECIFIED = 0;
+    YAW_MODE_PASSIVE = 1;      // coils de-energized, free to backdrive
+    YAW_MODE_LOCKED = 2;       // hold commanded angle
+    YAW_MODE_COOPERATIVE = 3;  // compliant impedance control (OTA W6-8)
+}
+
+// Carrier -> G431: commanded yaw position + operating mode.
+message YawSetpoint {
+    float angle_rad = 1;      // target angle, +/-2.356 rad (135 deg) from calibrated home
+    YawMode mode = 2;
+    // Monotonically increasing per sender boot. Firmware compares seq with
+    // RFC 1982 serial-number arithmetic on u32 (wrap-safe: a is newer than b
+    // iff a != b and (a - b) mod 2^32 < 2^31) and discards any setpoint that
+    // is not newer than the last accepted one — EXCEPT at an epoch boundary:
+    // if firmware's staleness window has elapsed with no accepted setpoint,
+    // the first valid setpoint to arrive starts a new epoch and is accepted
+    // regardless of seq. A carrier reboot (seq restarts near 0) is therefore
+    // self-healing after one staleness window, with no G431 power-cycle,
+    // while stale or reordered frames within an epoch are still rejected.
+    uint32 seq = 3;
+    uint64 timestamp_us = 4;  // sender monotonic clock, microseconds; staleness detection
+}
+
+// G431 -> carrier: yaw controller telemetry.
+message YawTelemetry {
+    float angle_rad = 1;      // measured shaft angle from home, rad
+    float iq = 2;             // q-axis current in amps (torque proxy); 0 until Phase 2 current loop
+    float velocity = 3;       // rad/s
+    // OR of YawFault mask values, e.g. 3 = ENCODER|OVERCURRENT. Combined
+    // values are valid here but are not YawFault variants.
+    uint32 fault_flags = 4;
+    float temp_c = 5;         // G431 on-die temperature sensor, deg C (MCU die, not motor winding)
+    uint32 seq = 6;           // increments per telemetry frame; detects drops/reordering
+    uint64 timestamp_us = 7;  // firmware monotonic clock, microseconds
+}
+
+// Bit masks for YawTelemetry.fault_flags. These are mask values, not an
+// exhaustive enumeration: fault_flags may carry any OR-combination of them.
+enum YawFault {
+    YAW_FAULT_NONE = 0;
+    YAW_FAULT_ENCODER = 1;      // bit0: AS5600 I2C NACK / stuck / out-of-range
+    YAW_FAULT_OVERCURRENT = 2;  // bit1: hard overcurrent trip
+    YAW_FAULT_LIMIT = 4;        // bit2: commanded past 270 deg travel (also raised on rejected setpoint)
+    YAW_FAULT_STALL = 8;        // bit3: stall detected
+    YAW_FAULT_BROWNOUT = 16;    // bit4: supply brownout
+    YAW_FAULT_OVERTEMP = 32;    // bit5: thermal
+}

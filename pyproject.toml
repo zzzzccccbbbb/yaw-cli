@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yaw-cli"
+version = "0.1.0"
+description = "PC bench CLI for G431 yaw FOC (COBS+CRC16+motor.proto over UART)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Faust Machines" }]
+dependencies = [
+  "pyserial>=3.5",
+  "protobuf>=4.25,<7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+yaw-cli = "yaw_cli.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["yaw_cli*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
