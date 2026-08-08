@@ -111,24 +111,120 @@ class YawLink:
             return []
         return self._feed(data)
 
-    def read_telemetry(self, wait_s: float = 0.5) -> Optional[motor_pb2.YawTelemetry]:
+    def drain_rx(self) -> None:
+        """Drop OS + decoder backlog so the next read is post-command."""
+        n = self._ser.in_waiting
+        if n:
+            self._ser.read(n)
+        self._rx_buf.clear()
+
+    def _parse_telem(self, payload: bytes) -> motor_pb2.YawTelemetry:
+        t = motor_pb2.YawTelemetry()
+        t.ParseFromString(payload)
+        return t
+
+    def read_telemetry(
+        self, wait_s: float = 0.5, *, fresh: bool = False
+    ) -> Optional[motor_pb2.YawTelemetry]:
+        """Return the next telemetry frame. fresh=True drains backlog first."""
+        if fresh:
+            self.drain_rx()
         deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline:
             for msg_type, payload in self.poll():
                 if msg_type != MSGTYPE_TELEMETRY:
                     continue
-                t = motor_pb2.YawTelemetry()
-                t.ParseFromString(payload)
-                return t
+                return self._parse_telem(payload)
             time.sleep(0.001)
         return None
+
+    def collect_latest(
+        self, duration_s: float = 1.0, *, fresh: bool = True
+    ) -> Optional[motor_pb2.YawTelemetry]:
+        """Collect frames for duration_s; return the last one (post-settle)."""
+        if fresh:
+            self.drain_rx()
+        deadline = time.monotonic() + duration_s
+        last: Optional[motor_pb2.YawTelemetry] = None
+        while time.monotonic() < deadline:
+            for msg_type, payload in self.poll():
+                if msg_type != MSGTYPE_TELEMETRY:
+                    continue
+                last = self._parse_telem(payload)
+            time.sleep(0.001)
+        return last
+
+    def wait_telemetry(
+        self,
+        pred,
+        wait_s: float = 0.5,
+        *,
+        fresh: bool = True,
+    ) -> Optional[motor_pb2.YawTelemetry]:
+        """Drain (optional), then return the first frame matching pred(t)."""
+        if fresh:
+            self.drain_rx()
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            for msg_type, payload in self.poll():
+                if msg_type != MSGTYPE_TELEMETRY:
+                    continue
+                t = self._parse_telem(payload)
+                if pred(t):
+                    return t
+            time.sleep(0.001)
+        return None
+
+    def wait_settled(
+        self,
+        target_rad: float,
+        wait_s: float = 8.0,
+        angle_tol_rad: float = 0.06,
+        hold_n: int = 8,
+        min_wait_s: float = 1.0,
+        *,
+        fresh: bool = False,
+    ) -> tuple[Optional[motor_pb2.YawTelemetry], bool]:
+        """Wait until |angle-target| stays within tol for hold_n frames.
+
+        Returns (frame, settled). On timeout returns the frame with the
+        smallest |err| seen (not merely the last), so a mid-climb glitch at
+        the end of the window cannot hide a better sample. Voltage-mode ki
+        after clear→setpoint often needs several seconds.
+        """
+        if fresh:
+            self.drain_rx()
+        t0 = time.monotonic()
+        deadline = t0 + wait_s
+        best: Optional[motor_pb2.YawTelemetry] = None
+        best_err = float("inf")
+        streak = 0
+        while time.monotonic() < deadline:
+            for msg_type, payload in self.poll():
+                if msg_type != MSGTYPE_TELEMETRY:
+                    continue
+                t = self._parse_telem(payload)
+                err = abs(t.angle_rad - target_rad)
+                if err < best_err:
+                    best_err = err
+                    best = t
+                elapsed = time.monotonic() - t0
+                if elapsed < min_wait_s:
+                    streak = 0
+                    continue
+                if err <= angle_tol_rad:
+                    streak += 1
+                    if streak >= hold_n:
+                        return t, True
+                else:
+                    streak = 0
+            time.sleep(0.001)
+        return best, False
 
     def iter_telemetry(self) -> Iterator[motor_pb2.YawTelemetry]:
         while True:
             for msg_type, payload in self.poll():
                 if msg_type != MSGTYPE_TELEMETRY:
                     continue
-                t = motor_pb2.YawTelemetry()
-                t.ParseFromString(payload)
-                yield t
+                yield self._parse_telem(payload)
             time.sleep(0.001)

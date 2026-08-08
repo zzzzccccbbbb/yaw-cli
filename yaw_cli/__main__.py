@@ -34,16 +34,32 @@ def cmd_setpoint(args: argparse.Namespace) -> int:
     mode = _MODE[args.mode.lower()]
     angle = math.radians(args.angle_deg) if args.deg else args.angle
     with YawLink(args.port, args.baud) as link:
+        link.drain_rx()
         seq = link.send_setpoint(angle, mode=mode)
         print(f"tx setpoint seq={seq} angle_rad={angle:.4f} mode={args.mode}")
-        t = link.read_telemetry(wait_s=1.0)
+        t, settled = link.wait_settled(
+            angle,
+            wait_s=args.settle_s,
+            angle_tol_rad=math.radians(args.settle_tol_deg),
+            hold_n=8,
+            min_wait_s=1.0,
+        )
         if t is None:
-            print("no telemetry within 1 s", file=sys.stderr)
+            print(f"no telemetry within {args.settle_s:.1f} s", file=sys.stderr)
             return 1
+        err_deg = _deg(t.angle_rad - angle)
         print(
             f"telemetry seq={t.seq} angle={_deg(t.angle_rad):.2f}deg "
-            f"vel={t.velocity:.3f} faults=0x{t.fault_flags:x}"
+            f"err={err_deg:+.2f}deg vel={t.velocity:.3f} faults=0x{t.fault_flags:x} "
+            f"settled={'yes' if settled else 'timeout'}"
         )
+        if not settled:
+            print(
+                "WARN: settle timeout — angle never stayed within "
+                f"±{args.settle_tol_deg:.1f}deg (showing best |err| frame)",
+                file=sys.stderr,
+            )
+            return 1
     return 0
 
 
@@ -155,9 +171,15 @@ def cmd_idle(args: argparse.Namespace) -> int:
 def cmd_fault_limit(args: argparse.Namespace) -> int:
     angle = math.radians(args.angle_deg)
     with YawLink(args.port, args.baud) as link:
+        link.drain_rx()
         link.send_setpoint(angle, mode=motor_pb2.YAW_MODE_LOCKED)
-        time.sleep(0.2)
-        t = link.read_telemetry(1.0)
+        t = link.wait_telemetry(
+            lambda x: bool(x.fault_flags & motor_pb2.YAW_FAULT_LIMIT),
+            wait_s=0.5,
+            fresh=False,
+        )
+        if t is None:
+            t = link.collect_latest(duration_s=0.3, fresh=False)
         if t is None:
             print("no telemetry", file=sys.stderr)
             return 1
@@ -165,6 +187,32 @@ def cmd_fault_limit(args: argparse.Namespace) -> int:
         limited = bool(t.fault_flags & motor_pb2.YAW_FAULT_LIMIT)
         print("LIMIT set" if limited else "LIMIT not set")
         return 0 if limited else 1
+
+
+def cmd_clear(args: argparse.Namespace) -> int:
+    """#14: clear latched faults via YawSetpoint mode=CLEAR_FAULT."""
+    with YawLink(args.port, args.baud) as link:
+        link.drain_rx()
+        seq = link.send_setpoint(0.0, mode=motor_pb2.YAW_MODE_CLEAR_FAULT)
+        print(f"tx clear seq={seq} mode=CLEAR_FAULT")
+        t = link.wait_telemetry(
+            lambda x: x.fault_flags == 0, wait_s=0.5, fresh=False
+        )
+        if t is None:
+            t = link.read_telemetry(wait_s=0.2, fresh=False)
+            print("no telemetry with faults=0 within 0.5 s", file=sys.stderr)
+            if t is not None:
+                print(
+                    f"telemetry seq={t.seq} angle={_deg(t.angle_rad):.2f}deg "
+                    f"faults=0x{t.fault_flags:x}"
+                )
+            return 1
+        print(
+            f"telemetry seq={t.seq} angle={_deg(t.angle_rad):.2f}deg "
+            f"faults=0x{t.fault_flags:x}"
+        )
+        print("faults cleared")
+        return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -178,6 +226,18 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--angle-deg", type=float, dest="angle_deg")
     p.add_argument("--deg", action="store_true", help="(--angle is degrees)")
     p.add_argument("--mode", default="locked", choices=list(_MODE))
+    p.add_argument(
+        "--settle-s",
+        type=float,
+        default=8.0,
+        help="max seconds to wait for angle settle (default 8)",
+    )
+    p.add_argument(
+        "--settle-tol-deg",
+        type=float,
+        default=3.0,
+        help="settle band ±deg around target (default 3)",
+    )
     p.set_defaults(func=cmd_setpoint)
 
     p = sub.add_parser("stream", help="Print YawTelemetry")
@@ -201,6 +261,10 @@ def build_parser() -> argparse.ArgumentParser:
     _add_port(p)
     p.add_argument("--angle-deg", type=float, default=180.0)
     p.set_defaults(func=cmd_fault_limit)
+
+    p = sub.add_parser("clear", help="Clear latched faults (#14)")
+    _add_port(p)
+    p.set_defaults(func=cmd_clear)
 
     return ap
 

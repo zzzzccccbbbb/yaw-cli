@@ -71,6 +71,10 @@ enum YawMode {
     YAW_MODE_PASSIVE = 1;      // coils de-energized, free to backdrive
     YAW_MODE_LOCKED = 2;       // hold commanded angle
     YAW_MODE_COOPERATIVE = 3;  // compliant impedance control (OTA W6-8)
+    // Command encoded in mode (not a hold state): clear latched YAW_FAULT_*
+    // bits. angle_rad is ignored. Firmware-only extension for #14; carriers
+    // that never send 4 remain compatible.
+    YAW_MODE_CLEAR_FAULT = 4;
 }
 
 // Carrier -> G431: commanded yaw position + operating mode.
