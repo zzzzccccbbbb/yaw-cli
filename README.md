@@ -8,7 +8,9 @@ inner = [msg_type] [protobuf] [crc16-CCITT big-endian]
 wire  = COBS(inner) ++ 0x00
 ```
 
-`msg_type`: setpoint `0x20`, telemetry `0x21`. Default UART **115200 8N1**
+`msg_type`: yaw setpoint `0x20`, yaw telemetry `0x21`; with
+`CONFIG_PITCH_AXIS=y` also pitch setpoint `0x22`, pitch telemetry `0x23`
+(#33). Default UART **115200 8N1**
 on USART2 **PA2(TX)/PA3(RX)** (USB-TTL to the G431; no Tiny1126B required).
 
 This repo is a **sibling** of `firmware/` under `~/workflows/` — it is **not**
@@ -51,6 +53,11 @@ python -m yaw_cli stress --port /dev/ttyUSB0 --hz 200 --seconds 60
 # stale window / limit fault helpers
 python -m yaw_cli idle --port /dev/ttyUSB0 --ms 800
 python -m yaw_cli fault-limit --port /dev/ttyUSB0 --angle-deg 180
+
+# #33 pitch topics (firmware must be built with -DCONFIG_PITCH_AXIS=y)
+python -m yaw_cli pitch-stream --port /dev/ttyUSB0 --count 5
+python -m yaw_cli pitch-setpoint --port /dev/ttyUSB0 --angle-deg 10
+python -m yaw_cli pitch-clear --port /dev/ttyUSB0
 ```
 
 Windows: `--port COM7`. WSL: `--port /dev/ttyUSB0` or `/dev/ttyACM0`.

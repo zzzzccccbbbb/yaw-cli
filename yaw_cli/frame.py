@@ -8,6 +8,8 @@ from yaw_cli.crc16 import crc16
 # Must match firmware/foc-app/src/yaw_link.c
 MSGTYPE_SETPOINT = 0x20
 MSGTYPE_TELEMETRY = 0x21
+MSGTYPE_PITCH_SETPOINT = 0x22
+MSGTYPE_PITCH_TELEMETRY = 0x23
 
 
 def encode_frame(msg_type: int, payload: bytes) -> bytes:

@@ -16,6 +16,12 @@ _MODE = {
     "cooperative": motor_pb2.YAW_MODE_COOPERATIVE,
 }
 
+_PITCH_MODE = {
+    "passive": motor_pb2.PITCH_MODE_PASSIVE,
+    "locked": motor_pb2.PITCH_MODE_LOCKED,
+    "cooperative": motor_pb2.PITCH_MODE_COOPERATIVE,
+}
+
 
 def _deg(rad: float) -> float:
     return rad * 180.0 / math.pi
@@ -215,6 +221,75 @@ def cmd_clear(args: argparse.Namespace) -> int:
         return 0
 
 
+def cmd_pitch_setpoint(args: argparse.Namespace) -> int:
+    """#33: PitchSetpoint (needs firmware CONFIG_PITCH_AXIS=y)."""
+    mode = _PITCH_MODE[args.mode.lower()]
+    angle = math.radians(args.angle_deg) if args.deg else args.angle
+    with YawLink(args.port, args.baud) as link:
+        link.drain_rx()
+        seq = link.send_pitch_setpoint(angle, mode=mode)
+        print(f"tx pitch setpoint seq={seq} angle_rad={angle:.4f} mode={args.mode}")
+        t = link.read_pitch_telemetry(wait_s=args.settle_s, fresh=False)
+        if t is None:
+            print(
+                f"no pitch telemetry within {args.settle_s:.1f} s "
+                "(is CONFIG_PITCH_AXIS=y on the board?)",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            f"pitch telemetry seq={t.seq} angle={_deg(t.angle_rad):.2f}deg "
+            f"vel={t.velocity:.3f} faults=0x{t.fault_flags:x}"
+        )
+        print(
+            "note: #33 is protocol-only — motor motion needs #37/#39"
+        )
+    return 0
+
+
+def cmd_pitch_stream(args: argparse.Namespace) -> int:
+    n = 0
+    with YawLink(args.port, args.baud) as link:
+        try:
+            for t in link.iter_pitch_telemetry():
+                print(
+                    f"seq={t.seq:6d}  angle={_deg(t.angle_rad):7.2f}deg  "
+                    f"vel={t.velocity:7.3f}  iq={t.iq:6.3f}  "
+                    f"faults=0x{t.fault_flags:02x}  temp={t.temp_c:5.1f}"
+                )
+                n += 1
+                if args.count and n >= args.count:
+                    break
+        except KeyboardInterrupt:
+            pass
+    return 0
+
+
+def cmd_pitch_clear(args: argparse.Namespace) -> int:
+    with YawLink(args.port, args.baud) as link:
+        link.drain_rx()
+        seq = link.send_pitch_setpoint(0.0, mode=motor_pb2.PITCH_MODE_CLEAR_FAULT)
+        print(f"tx pitch clear seq={seq} mode=CLEAR_FAULT")
+        t = link.wait_pitch_telemetry(
+            lambda x: x.fault_flags == 0, wait_s=0.5, fresh=False
+        )
+        if t is None:
+            t = link.read_pitch_telemetry(wait_s=0.2, fresh=False)
+            print("no pitch telemetry with faults=0 within 0.5 s", file=sys.stderr)
+            if t is not None:
+                print(
+                    f"pitch telemetry seq={t.seq} angle={_deg(t.angle_rad):.2f}deg "
+                    f"faults=0x{t.fault_flags:x}"
+                )
+            return 1
+        print(
+            f"pitch telemetry seq={t.seq} angle={_deg(t.angle_rad):.2f}deg "
+            f"faults=0x{t.fault_flags:x}"
+        )
+        print("pitch faults cleared")
+        return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="yaw-cli", description="G431 yaw UART bench CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -266,13 +341,42 @@ def build_parser() -> argparse.ArgumentParser:
     _add_port(p)
     p.set_defaults(func=cmd_clear)
 
+    p = sub.add_parser(
+        "pitch-setpoint",
+        help="Send one PitchSetpoint (#33; needs CONFIG_PITCH_AXIS=y)",
+    )
+    _add_port(p)
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--angle", type=float, help="radians")
+    g.add_argument("--angle-deg", type=float, dest="angle_deg")
+    p.add_argument("--deg", action="store_true", help="(--angle is degrees)")
+    p.add_argument("--mode", default="locked", choices=list(_PITCH_MODE))
+    p.add_argument(
+        "--settle-s",
+        type=float,
+        default=1.0,
+        help="seconds to wait for a pitch telemetry frame (default 1)",
+    )
+    p.set_defaults(func=cmd_pitch_setpoint)
+
+    p = sub.add_parser("pitch-stream", help="Print PitchTelemetry (#33)")
+    _add_port(p)
+    p.add_argument("--count", type=int, default=0, help="stop after N frames (0=forever)")
+    p.set_defaults(func=cmd_pitch_stream)
+
+    p = sub.add_parser("pitch-clear", help="Clear latched pitch faults (#33)")
+    _add_port(p)
+    p.set_defaults(func=cmd_pitch_clear)
+
     return ap
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     # Normalize setpoint angle when --angle-deg used without --deg flag.
-    if args.cmd == "setpoint" and getattr(args, "angle_deg", None) is not None:
+    if args.cmd in ("setpoint", "pitch-setpoint") and getattr(
+        args, "angle_deg", None
+    ) is not None:
         args.angle = args.angle_deg
         args.deg = True
     return args.func(args)

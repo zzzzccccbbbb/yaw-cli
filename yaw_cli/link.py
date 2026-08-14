@@ -9,6 +9,8 @@ import serial
 
 from yaw_cli import motor_pb2
 from yaw_cli.frame import (
+    MSGTYPE_PITCH_SETPOINT,
+    MSGTYPE_PITCH_TELEMETRY,
     MSGTYPE_SETPOINT,
     MSGTYPE_TELEMETRY,
     decode_frame,
@@ -77,6 +79,31 @@ class YawLink:
             timestamp_us=timestamp_us & 0xFFFFFFFFFFFFFFFF,
         )
         wire = encode_frame(MSGTYPE_SETPOINT, sp.SerializeToString())
+        self._ser.write(wire)
+        self.stats["tx"] += 1
+        return seq
+
+    def send_pitch_setpoint(
+        self,
+        angle_rad: float,
+        mode: int = motor_pb2.PITCH_MODE_LOCKED,
+        seq: Optional[int] = None,
+        timestamp_us: Optional[int] = None,
+    ) -> int:
+        """#33: PitchSetpoint on msg_type 0x22 (requires CONFIG_PITCH_AXIS=y)."""
+        if mode == motor_pb2.PITCH_MODE_UNSPECIFIED:
+            raise ValueError("mode must not be UNSPECIFIED")
+        if seq is None:
+            seq = self.next_seq()
+        if timestamp_us is None:
+            timestamp_us = time.monotonic_ns() // 1000
+        sp = motor_pb2.PitchSetpoint(
+            angle_rad=angle_rad,
+            mode=mode,
+            seq=seq & 0xFFFFFFFF,
+            timestamp_us=timestamp_us & 0xFFFFFFFFFFFFFFFF,
+        )
+        wire = encode_frame(MSGTYPE_PITCH_SETPOINT, sp.SerializeToString())
         self._ser.write(wire)
         self.stats["tx"] += 1
         return seq
@@ -227,4 +254,51 @@ class YawLink:
                 if msg_type != MSGTYPE_TELEMETRY:
                     continue
                 yield self._parse_telem(payload)
+            time.sleep(0.001)
+
+    def _parse_pitch_telem(self, payload: bytes) -> motor_pb2.PitchTelemetry:
+        t = motor_pb2.PitchTelemetry()
+        t.ParseFromString(payload)
+        return t
+
+    def read_pitch_telemetry(
+        self, wait_s: float = 0.5, *, fresh: bool = False
+    ) -> Optional[motor_pb2.PitchTelemetry]:
+        if fresh:
+            self.drain_rx()
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            for msg_type, payload in self.poll():
+                if msg_type != MSGTYPE_PITCH_TELEMETRY:
+                    continue
+                return self._parse_pitch_telem(payload)
+            time.sleep(0.001)
+        return None
+
+    def wait_pitch_telemetry(
+        self,
+        pred,
+        wait_s: float = 0.5,
+        *,
+        fresh: bool = True,
+    ) -> Optional[motor_pb2.PitchTelemetry]:
+        if fresh:
+            self.drain_rx()
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            for msg_type, payload in self.poll():
+                if msg_type != MSGTYPE_PITCH_TELEMETRY:
+                    continue
+                t = self._parse_pitch_telem(payload)
+                if pred(t):
+                    return t
+            time.sleep(0.001)
+        return None
+
+    def iter_pitch_telemetry(self) -> Iterator[motor_pb2.PitchTelemetry]:
+        while True:
+            for msg_type, payload in self.poll():
+                if msg_type != MSGTYPE_PITCH_TELEMETRY:
+                    continue
+                yield self._parse_pitch_telem(payload)
             time.sleep(0.001)

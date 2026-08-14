@@ -2,7 +2,8 @@
 // Keep in sync with that file — the yaw messages are wire-shared with the
 // carrier (harness/device). This is a copy, not a symlink, so the firmware
 // repo builds standalone (contractor isolation) without a geist checkout.
-// Last synced: 2026-07-13 (geist v0.1.46, #267 "harden yaw FOC link contract").
+// Last synced: 2026-08-14 (#33 PitchSetpoint/PitchTelemetry additive).
+// Prior: 2026-07-13 (geist v0.1.46, #267 "harden yaw FOC link contract").
 // The BREAKING-CHANGE note below is now satisfied on this side: this copy
 // carries the NEW YawMode numbering and the G431 must be reflashed from it.
 
@@ -118,3 +119,37 @@ enum YawFault {
     YAW_FAULT_BROWNOUT = 16;    // bit4: supply brownout
     YAW_FAULT_OVERTEMP = 32;    // bit5: thermal
 }
+
+// --- Pitch FOC link (#33) ---
+// Independent topics pitch/setpoint (0x22) + pitch/telemetry (0x23), mirroring
+// the yaw contract. Additive: yaw 0x20/0x21 unchanged so yaw-only clients keep
+// working. Field numbers match Yaw* so codecs stay parallel. Gating:
+// CONFIG_PITCH_AXIS; motor motion still lands with #37/#39. Sync this file
+// atomically into yaw-cli + harness/geist-protocol vendors (#267 lesson).
+
+enum PitchMode {
+    PITCH_MODE_UNSPECIFIED = 0;
+    PITCH_MODE_PASSIVE = 1;
+    PITCH_MODE_LOCKED = 2;
+    PITCH_MODE_COOPERATIVE = 3;
+    PITCH_MODE_CLEAR_FAULT = 4;
+}
+
+message PitchSetpoint {
+    float angle_rad = 1;
+    PitchMode mode = 2;
+    uint32 seq = 3;
+    uint64 timestamp_us = 4;
+}
+
+message PitchTelemetry {
+    float angle_rad = 1;
+    float iq = 2;
+    float velocity = 3;
+    uint32 fault_flags = 4;
+    float temp_c = 5;
+    uint32 seq = 6;
+    uint64 timestamp_us = 7;
+}
+
+// Pitch fault bits reuse the same mask values as YawFault for now.
