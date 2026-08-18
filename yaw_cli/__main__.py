@@ -229,7 +229,18 @@ def cmd_pitch_setpoint(args: argparse.Namespace) -> int:
         link.drain_rx()
         seq = link.send_pitch_setpoint(angle, mode=mode)
         print(f"tx pitch setpoint seq={seq} angle_rad={angle:.4f} mode={args.mode}")
-        t = link.read_pitch_telemetry(wait_s=args.settle_s, fresh=False)
+        # Keep-alive: firmware stale-holds 250 ms after the last accepted
+        # packet once traj is idle. One-shot TX used to freeze mid-settle.
+        t0 = time.monotonic()
+        last_tx = t0
+        t = None
+        while time.monotonic() - t0 < args.settle_s:
+            if time.monotonic() - last_tx >= 0.10:
+                seq = link.send_pitch_setpoint(angle, mode=mode)
+                last_tx = time.monotonic()
+            got = link.read_pitch_telemetry(wait_s=0.05, fresh=False)
+            if got is not None:
+                t = got
         if t is None:
             print(
                 f"no pitch telemetry within {args.settle_s:.1f} s "
@@ -237,12 +248,10 @@ def cmd_pitch_setpoint(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
+        err_deg = _deg(t.angle_rad - angle)
         print(
             f"pitch telemetry seq={t.seq} angle={_deg(t.angle_rad):.2f}deg "
-            f"vel={t.velocity:.3f} faults=0x{t.fault_flags:x}"
-        )
-        print(
-            "note: #33 is protocol-only — motor motion needs #37/#39"
+            f"err={err_deg:+.2f}deg vel={t.velocity:.3f} faults=0x{t.fault_flags:x}"
         )
     return 0
 
@@ -354,8 +363,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--settle-s",
         type=float,
-        default=1.0,
-        help="seconds to wait for a pitch telemetry frame (default 1)",
+        default=3.0,
+        help="seconds to stream keep-alive setpoints + wait for telemetry "
+        "(default 3; firmware stale-holds 250 ms after last packet)",
     )
     p.set_defaults(func=cmd_pitch_setpoint)
 
