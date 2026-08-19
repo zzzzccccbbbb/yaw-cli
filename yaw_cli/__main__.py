@@ -229,6 +229,16 @@ def cmd_pitch_setpoint(args: argparse.Namespace) -> int:
         link.drain_rx()
         seq = link.send_pitch_setpoint(angle, mode=mode)
         print(f"tx pitch setpoint seq={seq} angle_rad={angle:.4f} mode={args.mode}")
+        if args.mode.lower() == "passive":
+            t = link.read_pitch_telemetry(wait_s=0.3, fresh=False)
+            if t is None:
+                print("no pitch telemetry within 0.3 s", file=sys.stderr)
+                return 1
+            print(
+                f"pitch telemetry seq={t.seq} angle={_deg(t.angle_rad):.2f}deg "
+                f"vel={t.velocity:.3f} faults=0x{t.fault_flags:x}"
+            )
+            return 0
         # Keep-alive: firmware stale-holds 250 ms after the last accepted
         # packet once traj is idle. One-shot TX used to freeze mid-settle.
         t0 = time.monotonic()
